@@ -378,7 +378,10 @@ onUnmounted(() => {
 .home {
   display: flex;
   flex-direction: column;
-  min-height: 100dvh;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
   max-width: 600px;
   margin: 0 auto;
 }

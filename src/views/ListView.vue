@@ -1113,7 +1113,10 @@ onUnmounted(() => {
 .list-view {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  width: 100%;
   max-width: 600px;
   margin: 0 auto;
 }
@@ -1581,7 +1584,8 @@ onUnmounted(() => {
 }
 
 .footer {
-  position: relative;
+  position: sticky;
+  bottom: 0;
   flex-shrink: 0;
   background: var(--tg-bg);
   border-top: 1px solid color-mix(in srgb, var(--tg-hint) 11%, transparent);

@@ -80,7 +80,7 @@ onMounted(() => { if (currentUser.value?.provider === 'family') load() })
 </script>
 
 <style scoped>
-.passkeys { max-width: 640px; margin: 0 auto; padding: 24px; line-height: 1.7; }
+.passkeys { flex: 1; min-height: 0; overflow-y: auto; width: 100%; max-width: 640px; margin: 0 auto; padding: 24px; line-height: 1.7; }
 .passkeys a { color: var(--tg-link); }
 form { display: grid; gap: 12px; margin: 24px 0; }
 input { padding: 12px; color: var(--tg-text); background: var(--tg-bg); border: 1px solid var(--tg-hint); border-radius: 8px; }

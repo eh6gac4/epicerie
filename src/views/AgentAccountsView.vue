@@ -135,7 +135,7 @@ onUnmounted(() => { clearInterval(timer); created.value = null })
 </script>
 
 <style scoped>
-.agents { max-width: 640px; margin: 0 auto; padding: 24px 20px 64px; }
+.agents { flex: 1; min-height: 0; overflow-y: auto; width: 100%; max-width: 640px; margin: 0 auto; padding: 24px 20px 64px; }
 h1 { font-family: var(--font-serif); font-weight: 600; font-size: 30px; margin: 24px 0 12px; }
 h2 { font-size: 18px; margin: 0 0 20px; }
 p { line-height: 1.7; overflow-wrap: anywhere; }
