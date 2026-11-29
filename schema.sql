@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS items (
   list_id TEXT NOT NULL,
   name TEXT NOT NULL,
   checked INTEGER NOT NULL DEFAULT 0,
+  auto_order INTEGER NOT NULL DEFAULT 0,
   added_by INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,

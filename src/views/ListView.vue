@@ -107,6 +107,7 @@
               </button>
               <div class="item-body">
                 <span class="item-name" :class="{ 'is-done': item.checked }">{{ item.name }}</span>
+                <span v-if="item.auto_order" class="auto-badge">ミウ注文</span>
                 <span v-if="item.note" class="item-note">{{ item.note }}</span>
                 <span v-if="item.isCategorizing" class="item-categorizing">
                   <span class="recat-spinner" />
@@ -127,6 +128,18 @@
                 <button class="qty-btn" @click="incrementQty(item)">＋</button>
               </div>
               <span v-else-if="item.quantity" class="item-qty">{{ item.quantity }}</span>
+
+              <button class="auto-btn" type="button" :class="{ 'is-active': item.auto_order }"
+                :disabled="!canWrite || autoOrderPending.has(item.id) || item.id.toString().startsWith('_tmp_')"
+                :aria-pressed="Boolean(item.auto_order)"
+                :aria-label="item.auto_order ? `${item.name}をミウの自動注文から外す` : `${item.name}をミウの自動注文に入れる`"
+                @click.stop="toggleAutoOrder(item)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 3h3l3 12h11l3-9H6"/>
+                  <circle cx="9" cy="20" r="1"/><circle cx="19" cy="20" r="1"/>
+                </svg>
+              </button>
 
               <!-- favorite button -->
               <button v-if="!isAgent" class="fav-btn" :class="{ 'is-fav': isFavorite(item) }"
@@ -315,6 +328,13 @@
             </div>
 
             <div class="field-group">
+              <label class="auto-order-field">
+                <input type="checkbox" v-model="editForm.auto_order" :disabled="!canWrite" />
+                ミウの自動注文に入れる
+              </label>
+            </div>
+
+            <div class="field-group">
               <label class="field-label">添付ファイル</label>
               <div v-if="loadingAttachments" class="spinner-small" style="margin-bottom: 8px;"></div>
               <div class="attachments-list" v-else>
@@ -487,7 +507,8 @@ const bulkHasLongName = computed(() => bulkNames.value.some(name => name.length 
 const toast = ref('')
 const inputFocused = ref(false)
 const editItem = ref(null)
-const editForm = reactive({ name: '', category: 'その他', quantity: '', note: '' })
+const editForm = reactive({ name: '', category: 'その他', quantity: '', note: '', auto_order: false })
+const autoOrderPending = reactive(new Set())
 const showRename = ref(false)
 const renameName = ref('')
 const renameInput = ref(null)
@@ -636,6 +657,7 @@ async function openEdit(item) {
   editForm.category = item.category || 'その他'
   editForm.quantity = item.quantity ?? ''
   editForm.note = item.note || ''
+  editForm.auto_order = !!item.auto_order
   
   attachments.value = []
   loadingAttachments.value = true
@@ -658,6 +680,7 @@ async function saveEdit() {
     category: editForm.category,
     quantity: editForm.quantity || null,
     note: editForm.note.trim(),
+    auto_order: editForm.auto_order,
   }
   Object.assign(item, updates)
   closeEdit()
@@ -675,6 +698,21 @@ async function confirmDeleteFromEdit() {
   const item = editItem.value
   closeEdit()
   if (item) await deleteItem(item)
+}
+
+async function toggleAutoOrder(item) {
+  if (!canWrite.value || autoOrderPending.has(item.id)) return
+  const previous = !!item.auto_order
+  autoOrderPending.add(item.id)
+  item.auto_order = !previous
+  try {
+    await api.updateItem(item.id, { auto_order: item.auto_order })
+  } catch (e) {
+    item.auto_order = previous
+    showToast(e.message)
+  } finally {
+    autoOrderPending.delete(item.id)
+  }
 }
 
 // ── Favorites ────────────────────────────────────────────────
@@ -831,6 +869,7 @@ async function addItemFull(name, category, quantity, note, restoreInput = true) 
     list_id: listId,
     name,
     checked: false,
+    auto_order: false,
     category: category || 'その他',
     quantity: quantity ?? null,
     unit: '',
@@ -1515,7 +1554,7 @@ onUnmounted(() => {
 }
 
 /* ── Favorites ── */
-.fav-btn {
+.fav-btn, .auto-btn {
   padding: 8px;
   color: color-mix(in srgb, var(--tg-hint) 40%, transparent);
   transition: color 0.2s, transform 0.2s;
@@ -1526,7 +1565,20 @@ onUnmounted(() => {
   color: #ff9500;
 }
 
-.fav-btn:active { transform: scale(0.85); }
+.fav-btn:active, .auto-btn:active { transform: scale(0.85); }
+.auto-btn.is-active { color: var(--tg-button); }
+.auto-btn:disabled { opacity: 0.5; cursor: default; }
+.auto-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--tg-button);
+  background: color-mix(in srgb, var(--tg-button) 12%, transparent);
+}
+.auto-order-field { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.auto-order-field input { accent-color: var(--tg-button); }
 
 /* ── Item transitions ── */
 .item-move { transition: transform 0.38s cubic-bezier(0.22, 0.61, 0.36, 1); }

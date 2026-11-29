@@ -360,11 +360,14 @@ describe('ListView.vue - Agent browser permissions', () => {
     api.getItems.mockResolvedValueOnce([{ id: 'item-a', name: 'Milk', quantity: '2', category: 'その他', checked: false }])
     const wrapper = mount(ListView, { global: { stubs: { teleport: true }, provide: { currentUser: { value: { provider: 'agent', permission: 'read' } } } } })
     await new Promise(resolve => setTimeout(resolve, 10))
+    expect(wrapper.find('.auto-btn').element.disabled).toBe(true)
+    await wrapper.find('.auto-btn').trigger('click')
     await wrapper.find('.checkbox-tap').trigger('click')
     expect(api.updateItem).not.toHaveBeenCalled()
     await wrapper.find('.item').trigger('click')
     await new Promise(resolve => setTimeout(resolve, 10))
     expect(wrapper.find('.sheet-input').element.disabled).toBe(true)
+    expect(wrapper.find('.auto-order-field input').element.disabled).toBe(true)
     expect(wrapper.findAll('button').map(button => button.text())).not.toContain('保存する')
     expect(wrapper.findAll('button').map(button => button.text())).not.toContain('削除する')
     wrapper.unmount()
@@ -484,5 +487,57 @@ describe('ListView.vue - Bulk text addition', () => {
     await wrapper.find('.add-btn').trigger('click')
     await flushPromises()
     expect(api.addItem).toHaveBeenCalledWith('test-list', expect.objectContaining({ name: '牛乳' }))
+  })
+})
+
+
+describe('ListView.vue - Automatic ordering', () => {
+  let wrapper
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    const { api } = await import('../composables/useApi.js')
+    api.getItems.mockResolvedValueOnce([{ id: 'auto-item', name: 'Milk', checked: false, auto_order: false, category: 'その他' }])
+    wrapper = mount(ListView, { global: { stubs: { teleport: true } } })
+    await flushPromises()
+  })
+  afterEach(() => wrapper.unmount())
+
+  it('toggles from the row without opening the sheet and reverts on failure', async () => {
+    const { api } = await import('../composables/useApi.js')
+    let rejectUpdate
+    api.updateItem.mockImplementationOnce(() => new Promise((resolve, reject) => { rejectUpdate = reject }))
+    const button = wrapper.find('.auto-btn')
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    expect(api.updateItem).toHaveBeenCalledWith('auto-item', { auto_order: true })
+    expect(button.classes()).toContain('is-active')
+    expect(wrapper.find('.auto-badge').text()).toBe('ミウ注文')
+    expect(wrapper.find('.sheet').exists()).toBe(false)
+    rejectUpdate(new Error('自動注文の更新に失敗'))
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(wrapper.find('.auto-badge').exists()).toBe(false)
+    expect(wrapper.text()).toContain('自動注文の更新に失敗')
+    for (const auto_order of [true, false]) {
+      await button.trigger('click')
+      await flushPromises()
+      expect(api.updateItem).toHaveBeenLastCalledWith('auto-item', { auto_order })
+      expect(button.attributes('aria-pressed')).toBe(String(auto_order))
+    }
+  })
+
+  it('copies the row state into the edit sheet and saves changes', async () => {
+    const { api } = await import('../composables/useApi.js')
+    await wrapper.find('.auto-btn').trigger('click')
+    await flushPromises()
+    await wrapper.find('.item').trigger('click')
+    await flushPromises()
+    const checkbox = wrapper.find('.auto-order-field input')
+    expect(checkbox.element.checked).toBe(true)
+    await checkbox.setValue(false)
+    await wrapper.findAll('.sheet-btn').find(button => button.text() === '保存する').trigger('click')
+    await flushPromises()
+    expect(api.updateItem).toHaveBeenLastCalledWith('auto-item', expect.objectContaining({ auto_order: false }))
+    expect(wrapper.find('.auto-badge').exists()).toBe(false)
   })
 })
