@@ -1,3 +1,4 @@
+import { createMcpHandler } from '../lib/mcp.js'
 import { SHARED_USER_ID } from '../lib/sharedWorkspace.js'
 import { agentAccounts } from '../lib/agentAccounts.js'
 import { auth, requireUser } from '../lib/auth.js'
@@ -8,13 +9,17 @@ import { extractItemsFromMedia } from '../lib/extractItems.js'
 
 const app = new Hono().basePath('/api')
 
+app.post('/mcp', createMcpHandler({ listLists, listItems, addItem, updateItem, removeItem }))
+
 app.route('/auth', auth)
 app.use('*', requireUser)
 app.route('/accounts', agentAccounts)
 app.route('/agent-accounts', agentAccounts)
 
 // GET /api/lists — アクティブ・アーカイブ済み両方を含めて返す（lm.archived_at で判別）
-app.get('/lists', async (c) => {
+app.get('/lists', async (c) => listLists(c))
+
+async function listLists(c) {
   const userId = c.get('userId')
   const allowedIds = c.get('agent')?.listIds
   const listFilter = allowedIds ? `AND l.id IN (${allowedIds.map(() => '?').join(',')})` : ''
@@ -30,7 +35,7 @@ app.get('/lists', async (c) => {
     ORDER BY lm.archived_at IS NOT NULL ASC, l.created_at DESC
   `).bind(userId, ...(allowedIds || [])).all()
   return c.json(allowedIds ? results.map(({ share_code, ...list }) => list) : results)
-})
+}
 
 // POST /api/lists/:id/archive
 app.post('/lists/:id/archive', async (c) => {
@@ -170,28 +175,30 @@ app.delete('/lists/:id', async (c) => {
 })
 
 // GET /api/lists/:id/items
-app.get('/lists/:id/items', async (c) => {
+app.get('/lists/:id/items', async (c) => listItems(c, c.req.param('id')))
+
+async function listItems(c, listId) {
   const userId = c.get('userId')
-  const listId = c.req.param('id')
   if (!await hasAccess(c.env.DB, listId, userId)) return c.json({ error: 'Not found' }, 404)
 
   const { results } = await c.env.DB.prepare(
-    `SELECT i.id, i.list_id, i.name, i.checked, i.added_by, i.created_at, i.category, i.quantity, i.unit, i.note,
+    `SELECT i.id, i.list_id, i.name, i.checked, i.auto_order, i.added_by, i.created_at, i.category, i.quantity, i.unit, i.note,
             (SELECT COUNT(*) FROM item_attachments a WHERE a.item_id = i.id) AS attachment_count
      FROM items i 
      WHERE i.list_id = ? 
      ORDER BY i.created_at ASC`
   ).bind(listId).all()
-  return c.json(results.map(r => ({ ...r, checked: !!r.checked })))
-})
+  return c.json(results.map(r => ({ ...r, checked: !!r.checked, auto_order: !!r.auto_order })))
+}
 
 // POST /api/lists/:id/items
-app.post('/lists/:id/items', async (c) => {
+app.post('/lists/:id/items', async (c) => addItem(c, c.req.param('id')))
+
+async function addItem(c, listId, body) {
   const userId = c.get('userId')
-  const listId = c.req.param('id')
   if (!await hasAccess(c.env.DB, listId, userId)) return c.json({ error: 'Not found' }, 404)
 
-  const { name, category, quantity, unit, note } = await c.req.json()
+  const { name, category, quantity, unit, note, auto_order = false } = body ?? await c.req.json()
   if (!name?.trim()) return c.json({ error: 'Name required' }, 400)
 
   const id = crypto.randomUUID()
@@ -203,12 +210,12 @@ app.post('/lists/:id/items', async (c) => {
   const n = note || ''
 
   await c.env.DB.prepare(
-    'INSERT INTO items (id, list_id, name, checked, added_by, created_at, updated_at, category, quantity, unit, note) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(id, listId, name.trim(), userId, now, now, cat, qty, u, n).run()
+    'INSERT INTO items (id, list_id, name, checked, added_by, created_at, updated_at, category, quantity, unit, note, auto_order) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(id, listId, name.trim(), userId, now, now, cat, qty, u, n, auto_order ? 1 : 0).run()
 
   logUserAction(c, 'CREATE_ITEM', listId, id, { name: name.trim() })
-  return c.json({ id, list_id: listId, name: name.trim(), checked: false, added_by: userId, category: cat, quantity: qty, unit: u, note: n, created_at: now })
-})
+  return c.json({ id, list_id: listId, name: name.trim(), checked: false, auto_order: !!auto_order, added_by: userId, category: cat, quantity: qty, unit: u, note: n, created_at: now })
+}
 
 // POST /api/lists/:id/upload
 app.post('/lists/:id/upload', async (c) => {
@@ -238,10 +245,10 @@ app.post('/lists/:id/upload', async (c) => {
       const n = item.note || ''
 
       await c.env.DB.prepare(
-        'INSERT INTO items (id, list_id, name, checked, added_by, created_at, updated_at, category, quantity, unit, note) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO items (id, list_id, name, checked, added_by, created_at, updated_at, category, quantity, unit, note, auto_order) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 0)'
       ).bind(id, listId, item.name.trim(), userId, now, now, cat, qty, u, n).run()
 
-      results.push({ id, list_id: listId, name: item.name.trim(), checked: false, added_by: userId, category: cat, quantity: qty, unit: u, note: n, created_at: now })
+      results.push({ id, list_id: listId, name: item.name.trim(), checked: false, auto_order: false, added_by: userId, category: cat, quantity: qty, unit: u, note: n, created_at: now })
     }
 
     logUserAction(c, 'CREATE_ITEM_BATCH', listId, null, { count: results.length })
@@ -252,18 +259,20 @@ app.post('/lists/:id/upload', async (c) => {
 })
 
 // PATCH /api/items/:id
-app.patch('/items/:id', async (c) => {
+app.patch('/items/:id', async (c) => updateItem(c, c.req.param('id')))
+
+async function updateItem(c, itemId, body) {
   const userId = c.get('userId')
-  const itemId = c.req.param('id')
   const item = await c.env.DB.prepare('SELECT list_id, name FROM items WHERE id = ?').bind(itemId).first()
   if (!item) return c.json({ error: 'Not found' }, 404)
   if (!await hasAccess(c.env.DB, item.list_id, userId)) return c.json({ error: 'Forbidden' }, 403)
 
-  const body = await c.req.json()
+  body ??= await c.req.json()
   const sets = []
   const vals = []
   let updatedCategory = undefined
 
+  if ('auto_order' in body) { sets.push('auto_order = ?'); vals.push(body.auto_order ? 1 : 0) }
   if ('checked' in body) { sets.push('checked = ?'); vals.push(body.checked ? 1 : 0) }
   if ('name' in body && body.name?.trim()) { sets.push('name = ?'); vals.push(body.name.trim()) }
   if ('category' in body) {
@@ -288,19 +297,20 @@ app.patch('/items/:id', async (c) => {
   const responseObj = { ok: true }
   if (updatedCategory !== undefined) responseObj.category = updatedCategory
   return c.json(responseObj)
-})
+}
 
 // DELETE /api/items/:id
-app.delete('/items/:id', async (c) => {
+app.delete('/items/:id', async (c) => removeItem(c, c.req.param('id')))
+
+async function removeItem(c, itemId) {
   const userId = c.get('userId')
-  const itemId = c.req.param('id')
   const item = await c.env.DB.prepare('SELECT list_id FROM items WHERE id = ?').bind(itemId).first()
   if (!item) return c.json({ error: 'Not found' }, 404)
   if (!await hasAccess(c.env.DB, item.list_id, userId)) return c.json({ error: 'Forbidden' }, 403)
   await c.env.DB.prepare('DELETE FROM items WHERE id = ?').bind(itemId).run()
   logUserAction(c, 'DELETE_ITEM', item.list_id, itemId)
   return c.json({ ok: true })
-})
+}
 
 // POST /api/lists/:id/recategorize — 'その他' アイテムを一括再分類
 app.post('/lists/:id/recategorize', async (c) => {

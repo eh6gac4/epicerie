@@ -15,3 +15,5 @@ bucket_name = "grocery-list-attachments"
 # Keep TELEGRAM_BOT_TOKEN for Telegram Mini App authentication.
 # Set SHARED_DATA_MODE=true after explicitly enrolling shared Telegram users and copying data.
 # Configure SESSION_SECRET and APP_ORIGIN in Cloudflare Pages. See README.md.
+# Set MCP_TOKEN as a secret and MCP_USER_ID to the acting Telegram user ID for POST /api/mcp.
+# Shared mode requires that Telegram user to be enrolled in shared_telegram_users.
