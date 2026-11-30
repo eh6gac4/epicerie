@@ -2,7 +2,16 @@
   <PwaStatus />
   <div v-if="loading" class="login">読み込み中…</div>
   <template v-else-if="user">
-    <div class="account"><span>{{ user.name || user.email }}</span><a v-if="user.provider === 'telegram'" href="/settings/accounts">アカウント管理</a><a v-if="user.provider === 'family'" href="/settings/passkeys">パスキー管理</a><button @click="logout">ログアウト</button></div>
+    <div class="account">
+      <nav class="account-nav" aria-label="メインメニュー">
+        <RouterLink to="/">買い物リスト</RouterLink>
+        <RouterLink v-if="user.provider !== 'agent'" to="/inventory">在庫</RouterLink>
+      </nav>
+      <span>{{ user.name || user.email }}</span>
+      <a v-if="user.provider === 'telegram'" href="/settings/accounts">アカウント管理</a>
+      <a v-if="user.provider === 'family'" href="/settings/passkeys">パスキー管理</a>
+      <button @click="logout">ログアウト</button>
+    </div>
     <p v-if="error" role="alert">{{ error }}</p>
     <RouterView />
   </template>
@@ -157,6 +166,9 @@ onUnmounted(() => {
 .login h1 { font-family: var(--font-serif); font-size: 48px; margin: 0; }
 .login-guide { max-width: 320px; color: var(--tg-hint); font-size: 13px; line-height: 1.8; }
 .account { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 16px; padding: 10px 20px; font-size: 12px; }
+.account-nav { display: flex; gap: 4px; margin-right: auto; }
+.account-nav a { color: var(--tg-link); padding: 6px 9px; border-radius: 8px; text-decoration: none; }
+.account-nav .router-link-exact-active { background: var(--tg-secondary-bg); color: var(--tg-text); font-weight: 700; }
 .account button { text-decoration: underline; }
 
 *, *::before, *::after {
