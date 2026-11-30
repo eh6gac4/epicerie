@@ -79,7 +79,10 @@ describe('MCP Streamable HTTP', () => {
   it('pings and lists all tool schemas', async () => {
     expect(await (await request(rpc('ping'))).json()).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
     const { result } = await (await request(rpc('tools/list'))).json()
-    expect(result.tools.map(tool => tool.name)).toEqual(['list_lists', 'list_items', 'add_item', 'set_purchased', 'set_auto_order', 'remove_item'])
+    expect(result.tools.map(tool => tool.name)).toEqual([
+      'list_lists', 'list_items', 'add_item', 'set_purchased', 'set_auto_order', 'remove_item',
+      'list_inventory', 'add_inventory_item', 'adjust_inventory', 'set_inventory_threshold', 'remove_inventory_item',
+    ])
     expect(result.tools.every(tool => tool.inputSchema.type === 'object')).toBe(true)
   })
   it('acknowledges notifications without executing tools', async () => {
