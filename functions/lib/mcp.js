@@ -2,6 +2,8 @@ import { timingSafeEqual } from 'node:crypto'
 import { dataUser } from './sharedWorkspace.js'
 
 const idSchema = { type: 'string', minLength: 1 }
+const inventoryTarget = { item_id: idSchema, name: idSchema }
+const thresholdSchema = { type: ['number', 'null'], minimum: 0 }
 const tool = (name, description, properties, required = []) => ({
   name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 })
@@ -21,6 +23,23 @@ const tools = [
     item_id: idSchema, auto_order: { type: 'boolean' },
   }, ['item_id', 'auto_order']),
   tool('remove_item', 'Delete an item.', { item_id: idSchema }, ['item_id']),
+  tool('list_inventory', 'List your inventory by storage location and name.', {}),
+  tool('add_inventory_item', 'Add stock to an inventory item or create it.', {
+    name: idSchema,
+    quantity: { type: 'number', minimum: 0 },
+    unit: { type: 'string' },
+    location: { type: 'string', enum: ['冷蔵', '冷凍', '常温'] },
+    threshold: thresholdSchema,
+    expires_on: { type: ['string', 'null'], format: 'date' },
+    shopping_list_id: { type: ['string', 'null'] },
+  }, ['name']),
+  tool('adjust_inventory', 'Adjust stock by a nonzero delta. Provide an item ID or name.', {
+    ...inventoryTarget, delta: { type: 'number' },
+  }, ['delta']),
+  tool('set_inventory_threshold', 'Set or clear the replenishment threshold. Provide an item ID or name.', {
+    ...inventoryTarget, threshold: thresholdSchema,
+  }, ['threshold']),
+  tool('remove_inventory_item', 'Delete an inventory item by ID or name.', inventoryTarget),
 ]
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const error = (c, id, code, message, status = 200) => c.json({ jsonrpc: '2.0', id, error: { code, message } }, status)
@@ -96,6 +115,11 @@ export function createMcpHandler(handlers) {
             case 'set_purchased': response = await handlers.updateItem(c, args.item_id, { checked: args.purchased }); break
             case 'set_auto_order': response = await handlers.updateItem(c, args.item_id, { auto_order: args.auto_order }); break
             case 'remove_item': response = await handlers.removeItem(c, args.item_id); break
+            case 'list_inventory': response = await handlers.listInventory(c); break
+            case 'add_inventory_item': response = await handlers.upsertInventory(c, args); break
+            case 'adjust_inventory': response = await handlers.adjustInventory(c, args); break
+            case 'set_inventory_threshold': response = await handlers.setInventoryThreshold(c, args); break
+            case 'remove_inventory_item': response = await handlers.removeInventoryTarget(c, args); break
           }
           let value = await response.json()
           if (response.ok && definition.name === 'list_lists') {
