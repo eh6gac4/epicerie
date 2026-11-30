@@ -11,7 +11,7 @@ let wrapper
 beforeEach(() => { vi.clearAllMocks(); browserSupportsWebAuthn.mockReturnValue(false) })
 afterEach(() => { wrapper?.unmount(); vi.unstubAllGlobals(); document.documentElement.removeAttribute('style') })
 function render() {
-  wrapper = mount(App, { global: { stubs: { RouterView: { template: '<div data-test="lists">Lists</div>' } } } })
+  wrapper = mount(App, { global: { stubs: { RouterLink: true, RouterView: { template: '<div data-test="lists">Lists</div>' } } } })
   return wrapper
 }
 describe('Login screen without Telegram', () => {
