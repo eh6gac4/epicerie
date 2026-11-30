@@ -9,7 +9,10 @@ import { extractItemsFromMedia } from '../lib/extractItems.js'
 
 const app = new Hono().basePath('/api')
 
-app.post('/mcp', createMcpHandler({ listLists, listItems, addItem, updateItem, removeItem }))
+app.post('/mcp', createMcpHandler({
+  listLists, listItems, addItem, updateItem, removeItem,
+  listInventory, upsertInventory, adjustInventory, setInventoryThreshold, removeInventoryTarget,
+}))
 
 app.route('/auth', auth)
 app.use('*', requireUser)
@@ -310,6 +313,190 @@ async function removeItem(c, itemId) {
   await c.env.DB.prepare('DELETE FROM items WHERE id = ?').bind(itemId).run()
   logUserAction(c, 'DELETE_ITEM', item.list_id, itemId)
   return c.json({ ok: true })
+}
+
+app.get('/inventory', listInventory)
+app.post('/inventory', async (c) => upsertInventory(c, await readInventoryBody(c)))
+app.patch('/inventory/:id', async (c) => updateInventory(c, c.req.param('id'), await readInventoryBody(c)))
+app.post('/inventory/:id/adjust', async (c) => {
+  const body = await readInventoryBody(c)
+  return adjustInventory(c, { item_id: c.req.param('id'), delta: body?.delta })
+})
+app.delete('/inventory/:id', (c) => removeInventory(c, c.req.param('id')))
+
+const inventoryFields = ['name', 'quantity', 'unit', 'location', 'threshold', 'expires_on', 'shopping_list_id']
+const inventoryLocations = ['冷蔵', '冷凍', '常温']
+
+async function readInventoryBody(c) {
+  try {
+    const body = await c.req.json()
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : null
+  } catch {
+    return null
+  }
+}
+
+function inventoryValidationError(body) {
+  if (!body) return 'Invalid request body'
+  if ('name' in body && (typeof body.name !== 'string' || !body.name.trim())) return 'Name required'
+  if ('quantity' in body && (!Number.isFinite(body.quantity) || body.quantity < 0)) return 'Invalid quantity'
+  if ('unit' in body && typeof body.unit !== 'string') return 'Invalid unit'
+  if ('location' in body && !inventoryLocations.includes(body.location)) return 'Invalid location'
+  if ('threshold' in body && body.threshold !== null && (!Number.isFinite(body.threshold) || body.threshold < 0)) {
+    return 'Invalid threshold'
+  }
+  if ('expires_on' in body && body.expires_on !== null) {
+    const date = body.expires_on
+    const timestamp = Date.parse(typeof date === 'string' ? date + 'T00:00:00Z' : '')
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+        || !Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date) {
+      return 'Invalid expiration date'
+    }
+  }
+  if ('shopping_list_id' in body && body.shopping_list_id !== null &&
+      (typeof body.shopping_list_id !== 'string' || !body.shopping_list_id.trim())) {
+    return 'Invalid shopping list ID'
+  }
+}
+
+async function listInventory(c) {
+  const { results } = await c.env.DB.prepare('SELECT * FROM inventory_items WHERE user_id = ? ORDER BY location, name')
+    .bind(c.get('userId')).all()
+  return c.json(results)
+}
+
+async function upsertInventory(c, body) {
+  const error = inventoryValidationError(body && Object.fromEntries(
+    Object.entries(body).filter(([field, value]) => field === 'name' || value !== null),
+  ))
+  if (error) return c.json({ error }, 400)
+  if (!body.name) return c.json({ error: 'Name required' }, 400)
+
+  const { name, quantity = 0, unit, location, threshold, expires_on, shopping_list_id } = body
+  const now = Date.now()
+  const item = await c.env.DB.prepare(
+    'INSERT INTO inventory_items (id, user_id, name, quantity, unit, location, threshold, expires_on, shopping_list_id, created_at, updated_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(user_id, name) DO UPDATE SET quantity = inventory_items.quantity + excluded.quantity, ' +
+    'unit = COALESCE(?, inventory_items.unit), location = COALESCE(?, inventory_items.location), ' +
+    'threshold = COALESCE(excluded.threshold, inventory_items.threshold), ' +
+    'expires_on = COALESCE(excluded.expires_on, inventory_items.expires_on), ' +
+    'shopping_list_id = COALESCE(excluded.shopping_list_id, inventory_items.shopping_list_id), ' +
+    'updated_at = excluded.updated_at ' +
+    'WHERE inventory_items.quantity + excluded.quantity <= ? RETURNING *'
+  ).bind(crypto.randomUUID(), c.get('userId'), name.trim(), quantity ?? 0, unit ?? '', location ?? '冷蔵',
+    threshold ?? null, expires_on ?? null, shopping_list_id ?? null, now, now,
+    unit ?? null, location ?? null, Number.MAX_VALUE).first()
+  if (!item) return c.json({ error: 'Invalid quantity' }, 400)
+  await maybeReplenish(c, item)
+  return c.json(item)
+}
+
+function inventoryTarget({ item_id, name }) {
+  if (typeof item_id === 'string' && item_id.trim()) return { column: 'id', value: item_id }
+  if (typeof name === 'string' && name.trim()) return { column: 'name', value: name.trim() }
+  return null
+}
+
+function findInventory(c, target) {
+  return c.env.DB.prepare('SELECT id FROM inventory_items WHERE user_id = ? AND ' + target.column + ' = ?')
+    .bind(c.get('userId'), target.value).first()
+}
+
+async function adjustInventory(c, { item_id, name, delta }) {
+  const target = inventoryTarget({ item_id, name })
+  if (!target) return c.json({ error: 'Item ID or name required' }, 400)
+  if (!Number.isFinite(delta) || delta === 0) return c.json({ error: 'Invalid delta' }, 400)
+
+  const item = await c.env.DB.prepare(
+    'UPDATE inventory_items SET quantity = MAX(0, quantity + ?), updated_at = ? ' +
+    'WHERE user_id = ? AND ' + target.column + ' = ? AND quantity + ? <= ? RETURNING *'
+  ).bind(delta, Date.now(), c.get('userId'), target.value, delta, Number.MAX_VALUE).first()
+  if (!item) {
+    if (await findInventory(c, target)) return c.json({ error: 'Invalid quantity' }, 400)
+    return c.json({ error: 'Not found' }, 404)
+  }
+  return c.json({ ...item, ...await maybeReplenish(c, item) })
+}
+
+async function updateInventory(c, id, body) {
+  const error = inventoryValidationError(body)
+  if (error) return c.json({ error }, 400)
+  const fields = inventoryFields.filter(field => field in body)
+  if (!fields.length) return c.json({ error: 'No updates' }, 400)
+
+  const values = fields.map(field => field === 'name' ? body.name.trim() : body[field])
+  const sets = fields.map(field => field + ' = ?')
+  let item
+  try {
+    item = await c.env.DB.prepare(
+      'UPDATE inventory_items SET ' + sets.join(', ') + ', updated_at = ? WHERE id = ? AND user_id = ? RETURNING *'
+    ).bind(...values, Date.now(), id, c.get('userId')).first()
+  } catch (error) {
+    if (!String(error).includes('UNIQUE constraint failed: inventory_items.user_id, inventory_items.name')) throw error
+    return c.json({ error: 'Inventory name already exists' }, 409)
+  }
+  if (!item) return c.json({ error: 'Not found' }, 404)
+  await maybeReplenish(c, item)
+  return c.json(item)
+}
+
+async function removeInventory(c, id) {
+  const { meta } = await c.env.DB.prepare('DELETE FROM inventory_items WHERE id = ? AND user_id = ?')
+    .bind(id, c.get('userId')).run()
+  return meta.changes ? c.json({ ok: true }) : c.json({ error: 'Not found' }, 404)
+}
+
+async function setInventoryThreshold(c, args) {
+  const target = inventoryTarget(args)
+  if (!target) return c.json({ error: 'Item ID or name required' }, 400)
+  const item = await findInventory(c, target)
+  if (!item) return c.json({ error: 'Not found' }, 404)
+  return updateInventory(c, item.id, { threshold: args.threshold })
+}
+
+async function removeInventoryTarget(c, args) {
+  const target = inventoryTarget(args)
+  if (!target) return c.json({ error: 'Item ID or name required' }, 400)
+  const item = await findInventory(c, target)
+  if (!item) return c.json({ error: 'Not found' }, 404)
+  return removeInventory(c, item.id)
+}
+
+async function maybeReplenish(c, item) {
+  const result = { replenished: false, shopping_list_id: null }
+  if (item.threshold === null || item.quantity > item.threshold) return result
+
+  const db = c.env.DB
+  const userId = c.get('userId')
+  let listId = item.shopping_list_id
+  if (!listId || !await hasAccess(db, listId, userId)) {
+    const list = await db.prepare(
+      'SELECT l.id FROM lists l JOIN list_members lm ON l.id = lm.list_id ' +
+      'WHERE lm.tg_user_id = ? ORDER BY l.created_at, l.id LIMIT 1'
+    ).bind(userId).first()
+    listId = list?.id
+  }
+  if (!listId) return result
+  result.shopping_list_id = listId
+
+  const pendingItem = 'SELECT 1 FROM items WHERE list_id = ? AND name = ? AND checked = 0'
+  if (await db.prepare(pendingItem).bind(listId, item.name).first()) return result
+  const category = await categorize(item.name, c.env)
+  const id = crypto.randomUUID()
+  const now = Date.now()
+  // Keep the duplicate check in the INSERT so concurrent adjustments cannot add the same pending item.
+  const { meta } = await db.prepare(
+    'INSERT INTO items (id, list_id, name, checked, added_by, created_at, updated_at, category, quantity, unit, note, auto_order) ' +
+    'SELECT ?, ?, ?, 0, ?, ?, ?, ?, NULL, ?, \'\', 0 ' +
+    'WHERE EXISTS (SELECT 1 FROM lists l JOIN list_members lm ON lm.list_id = l.id WHERE l.id = ? AND lm.tg_user_id = ?) ' +
+    'AND NOT EXISTS (' + pendingItem + ')'
+  ).bind(id, listId, item.name, userId, now, now, category, item.unit, listId, userId, listId, item.name).run()
+  if (meta.changes) {
+    result.replenished = true
+    logUserAction(c, 'CREATE_ITEM', listId, id, { name: item.name })
+  }
+  return result
 }
 
 // POST /api/lists/:id/recategorize — 'その他' アイテムを一括再分類
